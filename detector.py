@@ -1,36 +1,31 @@
 
-import time
-from collections import defaultdict
-
 class NetworkDetector:
-
     def __init__(self):
-        self.connections = defaultdict(int)
+        self.ip_requests = {}
 
-    def detect(self, source_ip):
-        self.connections[source_ip] += 1
+    def analyze(self, ip):
+        self.ip_requests[ip] = self.ip_requests.get(ip, 0) + 1
 
-        if self.connections[source_ip] > 20:
-            return "Suspicious Activity"
-        return "Normal Activity"
+        count = self.ip_requests[ip]
 
-if __name__ == "__main__":
+        if count <= 5:
+            score = 10
+            level = "Low Risk"
+            status = "Normal Activity"
 
-    detector = NetworkDetector()
+        elif count <= 10:
+            score = 45
+            level = "Medium Risk"
+            status = "Suspicious Activity"
 
-    print("NetSentinel Detection Module")
-    print("----------------------------")
+        else:
+            score = 85
+            level = "High Risk"
+            status = "High Activity Detected"
 
-    test_ips = [
-        "192.168.1.10",
-        "192.168.1.11",
-        "192.168.1.10"
-    ]
-
-    for ip in test_ips:
-        result = detector.detect(ip)
-        print("IP:", ip, "| Status:", result)
-        time.sleep(1)
-
-    print("----------------------------")
-    print("Detection Module Ready")
+        return {
+            "ip": ip,
+            "risk_score": score,
+            "risk_level": level,
+            "status": status
+        }
