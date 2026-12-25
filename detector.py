@@ -1,20 +1,22 @@
 
+import ipaddress
+
+
 class NetworkDetector:
-    def __init__(self):
-        self.ip_requests = {}
 
-    def analyze(self, ip):
-        self.ip_requests[ip] = self.ip_requests.get(ip, 0) + 1
+    def analyze(self, ip, request_count=1):
+        try:
+            address = ipaddress.ip_address(ip.strip())
+        except ValueError:
+            raise ValueError("Please enter a valid IPv4 or IPv6 address.")
 
-        count = self.ip_requests[ip]
-
-        if count <= 5:
+        if request_count <= 5:
             score = 10
             level = "Low Risk"
             status = "Normal Activity"
             recommendation = "No unusual activity detected."
 
-        elif count <= 10:
+        elif request_count <= 10:
             score = 45
             level = "Medium Risk"
             status = "Suspicious Activity"
@@ -27,10 +29,10 @@ class NetworkDetector:
             recommendation = "Review this activity."
 
         return {
-            "ip": ip,
+            "ip": str(address),
             "risk_score": score,
             "risk_level": level,
             "status": status,
             "recommendation": recommendation,
-            "request_count": count
+            "request_count": request_count
         }
