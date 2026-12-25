@@ -223,6 +223,8 @@ HTML = """
             <p>Risk Score: {{ result.risk_score }}/100</p>
             <p>Risk Level: {{ result.risk_level }}</p>
             <p>Detection Status: {{ result.status }}</p>
+            <p>Request Count: {{ result.request_count }}</p>
+<p>Recommendation: {{ result.recommendation }}</p>
 
         </div>
         {% endif %}
