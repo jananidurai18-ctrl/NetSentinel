@@ -1,5 +1,6 @@
 
 import ipaddress
+import requests
 
 
 class NetworkDetector:
@@ -10,29 +11,57 @@ class NetworkDetector:
         except ValueError:
             raise ValueError("Please enter a valid IPv4 or IPv6 address.")
 
-        if request_count <= 5:
-            score = 10
-            level = "Low Risk"
-            status = "Normal Activity"
-            recommendation = "No unusual activity detected."
+        if not address.is_global:
+            raise ValueError(
+                "Please enter a public IP address. Private and reserved IPs cannot be checked."
+            )
 
-        elif request_count <= 10:
-            score = 45
-            level = "Medium Risk"
-            status = "Suspicious Activity"
-            recommendation = "Monitor this IP activity."
+        try:
+            response = requests.post(
+                "https://ipguardian.net/api/check",
+                json=str(address),
+                headers={"Content-Type": "application/json"},
+                timeout=10
+            )
+            response.raise_for_status()
+            data = response.json()
 
+        except requests.RequestException:
+            raise RuntimeError(
+                "IP reputation service is temporarily unavailable. Please try again."
+            )
+        except ValueError:
+            raise RuntimeError("Invalid response from the IP reputation service.")
+
+        result = data.get("results")
+
+        if not data.get("success") or not isinstance(result, dict):
+            raise RuntimeError("Could not retrieve IP reputation information.")
+
+        sources = result.get("sources", [])
+        found = result.get("found", False)
+
+        if found:
+            level = "Listed"
+            status = "Found in public blocklists"
+            recommendation = (
+                "This IP appears in one or more public blocklists. "
+                "Review the matching sources before drawing conclusions."
+            )
         else:
-            score = 85
-            level = "High Risk"
-            status = "High Activity Detected"
-            recommendation = "Review this activity."
+            level = "Not listed"
+            status = "No match in checked blocklists"
+            recommendation = (
+                "No match was found in the checked lists. "
+                "This does not guarantee that the IP is safe."
+            )
 
         return {
             "ip": str(address),
-            "risk_score": score,
+            "risk_score": None,
             "risk_level": level,
             "status": status,
             "recommendation": recommendation,
-            "request_count": request_count
+            "request_count": len(sources),
+            "sources": sources
         }
