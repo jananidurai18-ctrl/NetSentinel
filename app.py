@@ -2,7 +2,6 @@
 import os
 import sqlite3
 import secrets
-import ipaddress
 from io import BytesIO
 from functools import wraps
 from datetime import datetime
@@ -39,6 +38,7 @@ def init_db():
                 role TEXT DEFAULT 'user'
             )
         """)
+
         db.execute("""
             CREATE TABLE IF NOT EXISTS analyses (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -203,6 +203,7 @@ def page(title, body, **values):
         "role": session.get("role"),
     }
     context.update(values)
+
     rendered_body = render_template_string(body, **context)
 
     return render_template_string(
@@ -251,8 +252,10 @@ def register():
                     "INSERT INTO users (username, password) VALUES (?, ?)",
                     (username, generate_password_hash(password))
                 )
+
             flash("Account created successfully. Please login.")
             return redirect(url_for("login"))
+
         except sqlite3.IntegrityError:
             flash("That username is already taken.")
             return redirect(url_for("register"))
@@ -331,14 +334,7 @@ def dashboard():
         ip = request.form.get("ip", "").strip()
 
         try:
-            ipaddress.ip_address(ip)
-            with connect_db() as db:
-                previous = db.execute(
-                    "SELECT COUNT(*) AS total FROM analyses WHERE ip = ?",
-                    (ip,)
-                ).fetchone()["total"]
-
-            result = detector.analyze(ip, request_count=previous + 1)
+            result = detector.analyze(ip)
 
             with connect_db() as db:
                 db.execute("""
@@ -347,15 +343,21 @@ def dashboard():
                      recommendation, request_count, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
-                    session["username"], result["ip"],
-                    result["risk_score"], result["risk_level"],
-                    result["status"], result["recommendation"],
+                    session["username"],
+                    result["ip"],
+                    result["risk_score"],
+                    result["risk_level"],
+                    result["status"],
+                    result["recommendation"],
                     result["request_count"],
                     datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 ))
 
-        except ValueError:
-            flash("Please enter a valid IP address.")
+        except ValueError as error:
+            flash(str(error))
+
+        except RuntimeError as error:
+            flash(str(error))
 
     with connect_db() as db:
         total = db.execute(
@@ -364,7 +366,7 @@ def dashboard():
         ).fetchone()["n"]
 
         high = db.execute(
-            "SELECT COUNT(*) AS n FROM analyses WHERE username = ? AND risk_level = 'High Risk'",
+            "SELECT COUNT(*) AS n FROM analyses WHERE username = ? AND risk_level = 'Listed'",
             (session["username"],)
         ).fetchone()["n"]
 
@@ -376,30 +378,49 @@ def dashboard():
     body = """
     <div class="card">
         <h1>Security Dashboard</h1>
-        <p class="muted">Welcome, {{ username }}. Analyze an IP address below.</p>
+        <p class="muted">Welcome, {{ username }}. Check an IP address against public threat blocklists.</p>
+
         <form method="POST">
             <input type="hidden" name="csrf_token" value="{{ csrf }}">
-            <label>IP Address</label>
+            <label>Public IP Address</label>
             <input name="ip" placeholder="Example: 8.8.8.8" required>
-            <button type="submit">Analyze IP</button>
+            <button type="submit">Check IP Reputation</button>
         </form>
     </div>
 
     <div class="card">
         <h2>Dashboard Summary</h2>
         <p>Total analyses: <strong>{{ total }}</strong></p>
-        <p>High-risk demo results: <strong>{{ high }}</strong></p>
+        <p>Listed IP results: <strong>{{ high }}</strong></p>
     </div>
 
     {% if result %}
     <div class="card result">
-        <h2>Analysis Result</h2>
+        <h2>IP Reputation Result</h2>
         <p>IP Address: <strong>{{ result.ip }}</strong></p>
-        <p>Risk Score: <strong>{{ result.risk_score }} / 100</strong></p>
-        <p>Risk Level: <strong>{{ result.risk_level }}</strong></p>
+        <p>Reputation Status: <strong>{{ result.risk_level }}</strong></p>
         <p>Detection Status: <strong>{{ result.status }}</strong></p>
-        <p>Request Count: {{ result.request_count }}</p>
+        <p>Matching Sources: <strong>{{ result.request_count }}</strong></p>
         <p>Recommendation: {{ result.recommendation }}</p>
+
+        {% if result.sources %}
+            <h3>Matching Public Sources</h3>
+            <ul>
+                {% for source in result.sources %}
+                    <li>
+                        {{ source.get('filename', 'Unknown source') }}
+                        — {{ source.get('category', 'Unspecified category') }}
+                    </li>
+                {% endfor %}
+            </ul>
+        {% else %}
+            <p class="good">No matching sources were returned.</p>
+        {% endif %}
+
+        <p class="muted">
+            Note: A blocklist match is not proof that an IP is malicious.
+            No match does not guarantee that an IP is safe.
+        </p>
     </div>
     {% endif %}
 
@@ -407,7 +428,7 @@ def dashboard():
         <h2>Recent Analysis</h2>
         {% if recent %}
         <table>
-            <tr><th>IP</th><th>Risk</th><th>Status</th></tr>
+            <tr><th>IP</th><th>Reputation</th><th>Status</th></tr>
             {% for item in recent %}
             <tr>
                 <td>{{ item.ip }}</td>
@@ -421,6 +442,7 @@ def dashboard():
         {% endif %}
     </div>
     """
+
     return page(
         "Dashboard", body,
         total=total, high=high, recent=recent, result=result
@@ -446,7 +468,7 @@ def history():
         <h1>Analysis History</h1>
         {% if records %}
         <table>
-            <tr><th>IP</th><th>Risk</th><th>Status</th><th>Report</th></tr>
+            <tr><th>IP</th><th>Reputation</th><th>Status</th><th>Report</th></tr>
             {% for item in records %}
             <tr>
                 <td>{{ item.ip }}</td>
@@ -487,17 +509,24 @@ def report(analysis_id):
 
     buffer = BytesIO()
     pdf = canvas.Canvas(buffer, pagesize=A4)
-    pdf.setTitle("NetSentinel Analysis Report")
-    pdf.drawString(60, 790, "NetSentinel - Analysis Report")
+    pdf.setTitle("NetSentinel IP Reputation Report")
+
+    pdf.drawString(60, 790, "NetSentinel - IP Reputation Report")
     pdf.drawString(60, 750, "Username: " + record["username"])
     pdf.drawString(60, 725, "IP Address: " + record["ip"])
-    pdf.drawString(60, 700, "Risk Score: " + str(record["risk_score"]))
-    pdf.drawString(60, 675, "Risk Level: " + record["risk_level"])
-    pdf.drawString(60, 650, "Status: " + record["status"])
-    pdf.drawString(60, 625, "Request Count: " + str(record["request_count"]))
-    pdf.drawString(60, 600, "Recommendation: " + record["recommendation"])
-    pdf.drawString(60, 575, "Date: " + record["created_at"])
-    pdf.drawString(60, 520, "Note: This is a rule-based demonstration report.")
+    pdf.drawString(60, 700, "Reputation Status: " + str(record["risk_level"]))
+    pdf.drawString(60, 675, "Detection Status: " + str(record["status"]))
+    pdf.drawString(60, 650, "Matching Sources: " + str(record["request_count"]))
+    pdf.drawString(60, 625, "Date: " + str(record["created_at"]))
+
+    pdf.drawString(60, 585, "Recommendation:")
+    pdf.drawString(60, 560, str(record["recommendation"])[:100])
+
+    pdf.drawString(60, 500, "Important Information:")
+    pdf.drawString(60, 475, "A blocklist match does not prove malicious activity.")
+    pdf.drawString(60, 450, "No match does not guarantee that an IP is safe.")
+    pdf.drawString(60, 425, "Results depend on the public lists checked.")
+
     pdf.save()
     buffer.seek(0)
 
@@ -519,9 +548,11 @@ def admin():
         users = db.execute(
             "SELECT username, role FROM users ORDER BY id DESC"
         ).fetchall()
+
         count = db.execute(
             "SELECT COUNT(*) AS n FROM analyses"
         ).fetchone()["n"]
+
         records = db.execute(
             "SELECT * FROM analyses ORDER BY id DESC LIMIT 20"
         ).fetchall()
@@ -532,12 +563,14 @@ def admin():
         <p>Registered users: <strong>{{ users|length }}</strong></p>
         <p>Total analyses: <strong>{{ count }}</strong></p>
     </div>
+
     <div class="card">
         <h2>Users</h2>
         {% for user in users %}
             <p>{{ user.username }} — {{ user.role }}</p>
         {% endfor %}
     </div>
+
     <div class="card">
         <h2>Recent Activity</h2>
         {% for item in records %}
@@ -545,6 +578,7 @@ def admin():
         {% endfor %}
     </div>
     """
+
     return page("Admin", body, users=users, count=count, records=records)
 
 
